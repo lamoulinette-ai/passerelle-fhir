@@ -169,6 +169,17 @@ class EtatSmart(BaseModel):
     serveur_identifiant: str = ""
 
 
+class Sante(BaseModel):
+    """Ce qu'un point de santé public a le droit de dire : le service répond.
+
+    L'état détaillé — adresses des dépendances, horodatages, nombre de traces en mémoire —
+    renseignait qui sondait le service sur son architecture et sa charge. Il est passé
+    derrière un jeton, dans `/admin/etat`.
+    """
+
+    debout: bool = True
+
+
 class Etat(BaseModel):
     """L'état du service, et celui de ses deux dépendances.
 

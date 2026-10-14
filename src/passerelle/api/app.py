@@ -17,7 +17,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -37,6 +37,7 @@ from passerelle.api.schemas import (
     InterrogationRendue,
     PatientRendu,
     Perimetre,
+    Sante,
     ServeurRendu,
 )
 from passerelle.api.serveurs import DEFAUT, SERVEURS, ServeurFhir
@@ -193,12 +194,27 @@ app.add_middleware(
 
 
 @app.get("/health")
-def health() -> Etat:
-    """Le processus répond, et l'état de ses deux dépendances.
+def health() -> Sante:
+    """Le service répond. Rien de plus — l'état détaillé est derrière un jeton."""
+    return Sante(debout=True)
+
+
+@app.get("/admin/etat")
+def etat_detaille(authorization: str | None = Header(default=None)) -> Etat:
+    """L'état du service et de ses deux dépendances.
 
     L'état de la terminologie est celui de la **dernière résolution réelle**, pas celui du
     démarrage : c'est le chemin vif qui le révise, sans requête supplémentaire.
+
+    Sans `PASSERELLE_ADMIN_TOKEN`, la route n'existe pas plutôt que de s'ouvrir : un jeton
+    absent par oubli ne doit pas valoir autorisation.
     """
+    attendu = os.environ.get("PASSERELLE_ADMIN_TOKEN", "").strip()
+    if not attendu:
+        raise HTTPException(status_code=503, detail="route d'administration désactivée")
+    if not authorization or not secrets.compare_digest(authorization, f"Bearer {attendu}"):
+        raise HTTPException(status_code=401, detail="jeton d'administration invalide")
+
     temoin, vue = terminologie_vue()
     disponible = bool(temoin)
     return Etat(

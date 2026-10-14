@@ -33,6 +33,15 @@ PATIENT = {
 }
 
 
+#: Jeton d'administration des tests. L'état détaillé du service n'est plus public.
+JETON_ADMIN = "jeton-d-essai"
+
+
+def etat(client: TestClient) -> dict:
+    """L'état détaillé du service, lu sur la route d'administration."""
+    return client.get("/admin/etat", headers={"Authorization": f"Bearer {JETON_ADMIN}"}).json()
+
+
 #: Référentiel américain, que le serveur de terminologies français n'héberge pas. Les dossiers
 #: d'éditeur en portent : un dossier Oracle mêle 145 codages SNOMED et 85 en ICD-10-CM.
 ICD10CM = "http://hl7.org/fhir/sid/icd-10-cm"

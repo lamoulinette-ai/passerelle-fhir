@@ -4,8 +4,9 @@ Trois propriétés valent tous les autres tests de ce fichier :
 
 - **une consultation ne pose aucune question** — elle lit un dossier et le rend ; c'est
   l'utilisateur qui désigne ensuite la condition qui l'intéresse ;
-- **`/health` suit la dernière résolution réelle, pas la sonde de démarrage** — un drapeau
-  mesuré une seule fois ment par immobilité, ce qui s'est produit en production ;
+- **l'état détaillé suit la dernière résolution réelle, pas la sonde de démarrage** — un
+  drapeau mesuré une seule fois ment par immobilité, ce qui s'est produit en production ;
+  il est derrière un jeton, `/health` ne disant plus que « le service répond » ;
 - **une consultation dégradée rend un résultat et une trace qui nomme les causes** — sans
   quoi un service en panne serait indiscernable d'un dossier vide.
 
@@ -14,12 +15,14 @@ Les interrogations du corpus sont éprouvées dans `test_interrogation.py`.
 
 from __future__ import annotations
 
+import pytest
 from doubles import (
     DANS_LA_DEMO,
     ICD10CM,
     FausseTerminologie,
     FauxFhir,
     condition,
+    etat,
     interroger,
 )
 from fastapi.testclient import TestClient
@@ -29,11 +32,27 @@ class TestSante:
     def test_le_service_repond(self, client: TestClient) -> None:
         assert client.get("/health").status_code == 200
 
+    def test_le_point_public_ne_dit_rien_de_plus(self, client: TestClient) -> None:
+        """Adresses des dépendances et charge du service renseignaient qui sondait."""
+        rendu = client.get("/health").json()
+        assert rendu == {"debout": True}
+
+    def test_l_etat_detaille_exige_un_jeton(self, client: TestClient) -> None:
+        assert client.get("/admin/etat").status_code == 401
+
+    def test_sans_jeton_configure_la_route_n_existe_pas(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Un jeton absent par oubli ne doit pas valoir autorisation."""
+        monkeypatch.delenv("PASSERELLE_ADMIN_TOKEN", raising=False)
+        reponse = client.get("/admin/etat", headers={"Authorization": "Bearer n-importe-quoi"})
+        assert reponse.status_code == 503
+
     def test_une_terminologie_qui_repond_rend_le_service_complet(self, client: TestClient) -> None:
-        etat = client.get("/health").json()
-        assert etat["debout"] is True
-        assert etat["complet"] is True
-        assert etat["terminologie"] == "disponible"
+        rendu = etat(client)
+        assert rendu["debout"] is True
+        assert rendu["complet"] is True
+        assert rendu["terminologie"] == "disponible"
 
     def test_une_terminologie_injoignable_se_dit(self, brancher: dict) -> None:
         """« Je réponds » et « je réponds complètement » restent deux choses différentes.
@@ -45,10 +64,10 @@ class TestSante:
         from passerelle.api.app import app
 
         with TestClient(app) as essai:
-            etat = essai.get("/health").json()
-        assert etat["debout"] is True
-        assert etat["complet"] is False
-        assert "injoignable" in etat["terminologie"]
+            rendu = etat(essai)
+        assert rendu["debout"] is True
+        assert rendu["complet"] is False
+        assert "injoignable" in rendu["terminologie"]
 
     def test_une_consultation_revise_ce_que_le_demarrage_avait_constate(
         self, brancher: dict
@@ -63,29 +82,29 @@ class TestSante:
         from passerelle.api.app import app
 
         with TestClient(app) as essai:
-            assert essai.get("/health").json()["complet"] is False
+            assert etat(essai)["complet"] is False
 
             # Le serveur revient, et une consultation ordinaire le constate.
             brancher["terminologie"] = FausseTerminologie()
             brancher["fhir"] = FauxFhir([condition("44054006")])
             essai.post("/consulter", json={"patient": DANS_LA_DEMO})
 
-            etat = essai.get("/health").json()
-        assert etat["complet"] is True
-        assert etat["terminologie"] == "disponible"
-        assert etat["terminologie_vue"], "l'instant de l'observation est rendu"
+            rendu = etat(essai)
+        assert rendu["complet"] is True
+        assert rendu["terminologie"] == "disponible"
+        assert rendu["terminologie_vue"], "l'instant de l'observation est rendu"
 
     def test_une_panne_survenue_apres_le_demarrage_se_dit(
         self, client: TestClient, brancher: dict
     ) -> None:
         """L'inverse tient : un démarrage réussi ne masque pas une panne survenue depuis."""
-        assert client.get("/health").json()["complet"] is True
+        assert etat(client)["complet"] is True
 
         brancher["terminologie"] = FausseTerminologie(tombe=True)
         brancher["fhir"] = FauxFhir([condition("44054006")])
         client.post("/consulter", json={"patient": DANS_LA_DEMO})
 
-        assert client.get("/health").json()["complet"] is False
+        assert etat(client)["complet"] is False
 
     def test_un_dossier_sans_probleme_n_apprend_rien(
         self, client: TestClient, brancher: dict
@@ -93,7 +112,7 @@ class TestSante:
         """Rien n'a été demandé à la terminologie : l'observation précédente doit tenir."""
         brancher["fhir"] = FauxFhir([])
         client.post("/consulter", json={"patient": DANS_LA_DEMO})
-        assert client.get("/health").json()["complet"] is True
+        assert etat(client)["complet"] is True
 
 
 class TestPerimetre:
@@ -162,9 +181,9 @@ class TestReferentielNonHeberge:
         assert not any("injoignable" in cause for cause in causes)
 
     def test_la_terminologie_reste_disponible(self, client: TestClient, brancher: dict) -> None:
-        """Elle a répondu. L'inscrire injoignable dans `/health` serait un second mensonge."""
+        """Elle a répondu. L'inscrire injoignable dans l'état serait un second mensonge."""
         self._consulter(client, brancher)
-        assert client.get("/health").json()["complet"] is True
+        assert etat(client)["complet"] is True
 
 
 class TestServeurDesigne:

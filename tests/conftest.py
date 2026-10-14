@@ -10,7 +10,7 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
-from doubles import REPONSE, FausseTerminologie, FauxFhir, faux_documentaliste
+from doubles import JETON_ADMIN, REPONSE, FausseTerminologie, FauxFhir, faux_documentaliste
 from fastapi.testclient import TestClient
 
 from passerelle.api import service
@@ -61,6 +61,9 @@ def brancher(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
     service.CACHE.clear()
     service._TERMINOLOGIE.update({"temoin": "", "vue": ""})
     monkeypatch.setenv("RATELIMIT_ENABLED", "false")
+    # L'état détaillé est passé derrière un jeton : sans lui, la route répond 503 et les
+    # tests qui éprouvent la santé du service n'auraient plus rien à lire.
+    monkeypatch.setenv("PASSERELLE_ADMIN_TOKEN", JETON_ADMIN)
     yield reglages
     service.CACHE.clear()
     service._TERMINOLOGIE.update({"temoin": "", "vue": ""})

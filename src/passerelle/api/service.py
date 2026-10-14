@@ -76,7 +76,7 @@ class PatientRefuse(PermissionError):
 #:
 #: Révisé par le chemin vif plutôt que par une nouvelle sonde : la résolution a déjà lieu,
 #: elle dit la vérité sur le service tel qu'il est employé, et elle n'ajoute aucune requête.
-#: Sonder à chaque appel de `/health` en ferait deux par minute pour un drapeau.
+#: Sonder à chaque appel de `/admin/etat` en ferait une de plus pour un drapeau.
 _TERMINOLOGIE: dict[str, str] = {"temoin": "", "vue": ""}
 
 
@@ -89,7 +89,7 @@ def _noter_terminologie(temoin: str) -> None:
 def terminologie_vue() -> tuple[str, str]:
     """Rend `(témoin, horodatage)` de la dernière observation. Vides avant la première.
 
-    L'horodatage est rendu pour que `/health` ne se contente pas d'affirmer : un « disponible »
+    L'horodatage est rendu pour que l'état ne se contente pas d'affirmer : un « disponible »
     observé il y a trois jours et un observé il y a dix secondes ne disent pas la même chose,
     et le lecteur doit pouvoir faire la différence lui-même.
     """
@@ -269,7 +269,7 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     #
     # Un dossier dont aucun code n'a été résolu n'en apprend pas davantage quand la cause est
     # que le serveur ne les connaissait pas : il a répondu, et le noter injoignable
-    # inscrirait une panne dans `/health` sur la foi d'une réponse correcte.
+    # inscrirait une panne dans l'état du service sur la foi d'une réponse correcte.
     if contexte.problemes and (temoin or panne):
         _noter_terminologie("" if panne else temoin)
     return rendus
