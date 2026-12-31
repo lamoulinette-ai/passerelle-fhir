@@ -57,18 +57,18 @@ SERVEURS: tuple[ServeurFhir, ...] = (
     ),
     ServeurFhir(
         identifiant="oracle_ouvert",
-        libelle="Oracle Health — bac à sable ouvert",
+        libelle="Oracle Health, bac à sable ouvert",
         base="https://fhir-open.cerner.com/r4/ec2458f2-1e24-41c8-b71b-0e701af7583d",
-        posture="aucune couche d'autorisation — ignore jusqu'aux jetons fabriqués",
+        posture="aucune couche d'autorisation, ignore jusqu'aux jetons fabriqués",
         ouvert_au_public=False,
         reserve="lecture directe, sans parcours d'autorisation à mener",
         lecture_directe=True,
     ),
     ServeurFhir(
         identifiant="oracle_securise",
-        libelle="Oracle Health — bac à sable sécurisé",
+        libelle="Oracle Health, bac à sable sécurisé",
         base="https://fhir-ehr-code.cerner.com/r4/ec2458f2-1e24-41c8-b71b-0e701af7583d",
-        posture="applique les portées accordées — le seul des trois",
+        posture="applique les portées accordées, le seul des trois",
         ouvert_au_public=False,
         reserve="exige des identifiants personnels, hors de portée d'un visiteur",
         # Ce serveur ne propose pas de sélecteur de patient à une persona `provider` : une

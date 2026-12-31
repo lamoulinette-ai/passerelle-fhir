@@ -40,7 +40,7 @@ PATIENTS: tuple[PatientDemonstration, ...] = (
     PatientDemonstration(
         identifiant="bd6f9f37-7295-4cd6-b212-134afcef1253",
         libelle="Homme, né en 1956",
-        illustre="vingt-deux conditions lues — le dossier le plus fourni",
+        illustre="vingt-deux conditions lues, le dossier le plus fourni",
         serveurs=("lanceur",),
     ),
     PatientDemonstration(
@@ -58,7 +58,7 @@ PATIENTS: tuple[PatientDemonstration, ...] = (
     PatientDemonstration(
         identifiant="beaf0c3d-bcd4-4155-8a7b-f493bdc8f9fe",
         libelle="Femme, née en 1953 (dossier court)",
-        illustre="sept conditions lues — le dossier le plus court",
+        illustre="sept conditions lues, le dossier le plus court",
         serveurs=("lanceur",),
     ),
     # Les trois dossiers Oracle. Aucun décompte dans le libellé : il diffère d'un bac à sable
