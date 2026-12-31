@@ -54,10 +54,6 @@ journal = logging.getLogger("passerelle.api")
 
 TERMINOLOGIE_CONSEQUENCE = "codes SNOMED affichés bruts, sans libellé français"
 
-#: Conséquence d'un code qu'aucun référentiel hébergé ne couvre. Distincte de la précédente :
-#: elle ne porte que sur les codes concernés, les autres ayant bien été résolus.
-HORS_REFERENTIELS_CONSEQUENCE = "ces codes sont affichés bruts ; les autres sont résolus"
-
 #: Concept servant à éprouver le serveur de terminologies au démarrage. Le diabète de type 2
 #: est dans le périmètre, traduit, et stable depuis 2002.
 CONCEPT_TEMOIN = ("http://snomed.info/sct", "44054006")
@@ -210,17 +206,20 @@ def _lire(
 def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     """Résout les codes en français et rattache ceux dont un parent est au périmètre.
 
-    Deux issues sont consignées, et ne se confondent pas :
+    Trois issues se distinguent :
 
     - **le serveur ne répond pas** — la boucle cesse de l'interroger, tous les codes restent
       bruts, et une dégradation le dit ;
     - **le serveur ne connaît pas un code** — celui-là seul reste brut, et la lecture
       continue. Le serveur français n'héberge pas tous les référentiels du monde ; un seul
-      code venu d'ailleurs ne doit pas coûter les libellés de tout le dossier.
+      code venu d'ailleurs ne doit pas coûter les libellés de tout le dossier ;
+    - **le serveur connaît un code sans le traduire** : le libellé du dossier reste affiché,
+      et la conséquence d'une dégradation compte ces codes à part.
     """
     terminologie, panne, temoin = Terminologie(), "", ""
     rendus: list[ProblemeRendu] = []
     inconnus: set[tuple[str, str]] = set()
+    sans_francais: set[tuple[str, str]] = set()
     try:
         for probleme in contexte.problemes:
             code = probleme.code
@@ -229,6 +228,8 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
                 try:
                     concept = terminologie.resoudre(code.systeme, code.code)
                     temoin = temoin or concept.libelle_fr or concept.display or code.code
+                    if not concept.resolu:
+                        sans_francais.add((code.systeme, code.code))
                 except ConceptInconnu:
                     inconnus.add((code.systeme, code.code))
                 except TerminologieIndisponible as erreur:
@@ -262,7 +263,7 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     if panne and contexte.problemes:
         tenue.degradation(panne, TERMINOLOGIE_CONSEQUENCE)
     elif inconnus:
-        tenue.degradation(_hors_referentiels(inconnus), HORS_REFERENTIELS_CONSEQUENCE)
+        tenue.degradation(_codes_inconnus(inconnus), _sort_des_autres(len(sans_francais)))
 
     # Un dossier sans problème codé n'apprend rien sur la terminologie : rien n'a été demandé,
     # et noter « injoignable » sur ce silence effacerait une observation valide.
@@ -275,13 +276,24 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     return rendus
 
 
-def _hors_referentiels(codes: set[tuple[str, str]]) -> str:
-    """Compte les codes distincts qu'aucun référentiel ne couvre, et dit d'où ils viennent."""
+def _codes_inconnus(codes: set[tuple[str, str]]) -> str:
+    """Compte les codes distincts que le serveur ne connaît pas, et dit d'où ils viennent."""
     origines = ", ".join(sorted({systeme for systeme, _ in codes}))
     pluriel = "s" if len(codes) > 1 else ""
     return (
-        f"{len(codes)} code{pluriel} hors des référentiels hébergés par le serveur "
-        f"français ({origines}) : il a répondu, il ne les connaît pas"
+        f"{len(codes)} code{pluriel} inconnu{pluriel} du serveur français de terminologies "
+        f"({origines}), qui a bien répondu"
+    )
+
+
+def _sort_des_autres(sans_francais: int) -> str:
+    """Dit ce que deviennent les codes inconnus, et ceux que le serveur connaît."""
+    if not sans_francais:
+        return "affichage sans libellé français ; les autres codes sont désignés en français"
+    verbe = "sont connus" if sans_francais > 1 else "est connu"
+    return (
+        f"affichage sans libellé français ; parmi les autres codes, {sans_francais} {verbe} "
+        "du serveur mais sans traduction française"
     )
 
 
