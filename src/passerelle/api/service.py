@@ -220,7 +220,7 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     """
     terminologie, panne, temoin = Terminologie(), "", ""
     rendus: list[ProblemeRendu] = []
-    inconnus: list[str] = []
+    inconnus: set[tuple[str, str]] = set()
     try:
         for probleme in contexte.problemes:
             code = probleme.code
@@ -230,7 +230,7 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
                     concept = terminologie.resoudre(code.systeme, code.code)
                     temoin = temoin or concept.libelle_fr or concept.display or code.code
                 except ConceptInconnu:
-                    inconnus.append(code.systeme)
+                    inconnus.add((code.systeme, code.code))
                 except TerminologieIndisponible as erreur:
                     panne = f"serveur de terminologies injoignable ({erreur})"
                     journal.warning("%s", panne)
@@ -275,13 +275,13 @@ def _resoudre(contexte: ContextePatient, tenue: Tenue) -> list[ProblemeRendu]:
     return rendus
 
 
-def _hors_referentiels(systemes: list[str]) -> str:
-    """Nomme les codes qu'aucun référentiel du serveur ne couvre, et d'où ils viennent."""
-    origines = ", ".join(sorted(set(systemes)))
-    pluriel = "s" if len(systemes) > 1 else ""
+def _hors_referentiels(codes: set[tuple[str, str]]) -> str:
+    """Compte les codes distincts qu'aucun référentiel ne couvre, et dit d'où ils viennent."""
+    origines = ", ".join(sorted({systeme for systeme, _ in codes}))
+    pluriel = "s" if len(codes) > 1 else ""
     return (
-        f"{len(systemes)} code{pluriel} hors des référentiels hébergés par le serveur "
-        f"français ({origines}) — il a répondu, il ne les connaît pas"
+        f"{len(codes)} code{pluriel} hors des référentiels hébergés par le serveur "
+        f"français ({origines}) : il a répondu, il ne les connaît pas"
     )
 
 

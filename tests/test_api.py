@@ -180,6 +180,20 @@ class TestReferentielNonHeberge:
         assert any("hors des référentiels" in cause for cause in causes)
         assert not any("injoignable" in cause for cause in causes)
 
+    def test_un_code_repete_ne_compte_qu_une_fois(self, client: TestClient, brancher: dict) -> None:
+        brancher["fhir"] = FauxFhir(
+            [
+                condition("I11.0", systeme=ICD10CM),
+                condition("I11.0", systeme=ICD10CM),
+                condition("E11.9", systeme=ICD10CM),
+            ]
+        )
+        brancher["terminologie"] = FausseTerminologie(inconnus={ICD10CM})
+        rendue = client.post("/consulter", json={"patient": DANS_LA_DEMO}).json()
+        causes = [d["cause"] for d in rendue["degradations"]]
+        assert any(cause.startswith("2 codes hors des référentiels") for cause in causes)
+        assert len(rendue["problemes"]) == 3
+
     def test_la_terminologie_reste_disponible(self, client: TestClient, brancher: dict) -> None:
         """Elle a répondu. L'inscrire injoignable dans l'état serait un second mensonge."""
         self._consulter(client, brancher)
