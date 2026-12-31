@@ -177,7 +177,7 @@ class TestReferentielNonHeberge:
 
     def test_la_degradation_ne_parle_pas_de_panne(self, client: TestClient, brancher: dict) -> None:
         causes = [d["cause"] for d in self._consulter(client, brancher)["degradations"]]
-        assert any("hors des référentiels" in cause for cause in causes)
+        assert any("inconnu du serveur français" in cause for cause in causes)
         assert not any("injoignable" in cause for cause in causes)
 
     def test_un_code_repete_ne_compte_qu_une_fois(self, client: TestClient, brancher: dict) -> None:
@@ -191,8 +191,32 @@ class TestReferentielNonHeberge:
         brancher["terminologie"] = FausseTerminologie(inconnus={ICD10CM})
         rendue = client.post("/consulter", json={"patient": DANS_LA_DEMO}).json()
         causes = [d["cause"] for d in rendue["degradations"]]
-        assert any(cause.startswith("2 codes hors des référentiels") for cause in causes)
+        assert any(cause.startswith("2 codes inconnus du serveur français") for cause in causes)
         assert len(rendue["problemes"]) == 3
+
+    def test_les_autres_codes_sont_dits_designes(self, client: TestClient, brancher: dict) -> None:
+        (degradation,) = self._consulter(client, brancher)["degradations"]
+        assert "les autres codes sont désignés en français" in degradation["consequence"]
+
+    @pytest.mark.parametrize(
+        ("sans_traduction", "attendu"),
+        [
+            (["15777000", "15777000"], "1 est connu du serveur mais sans traduction"),
+            (["15777000", "238487008"], "2 sont connus du serveur mais sans traduction"),
+        ],
+    )
+    def test_un_code_connu_sans_traduction_est_compte_a_part(
+        self, client: TestClient, brancher: dict, sans_traduction: list[str], attendu: str
+    ) -> None:
+        brancher["fhir"] = FauxFhir(
+            [condition("44054006"), condition("I11.0", systeme=ICD10CM)]
+            + [condition(code) for code in sans_traduction]
+        )
+        brancher["terminologie"] = FausseTerminologie(inconnus={ICD10CM})
+        rendue = client.post("/consulter", json={"patient": DANS_LA_DEMO}).json()
+        (degradation,) = rendue["degradations"]
+        assert degradation["cause"].startswith("1 code inconnu du serveur français")
+        assert attendu in degradation["consequence"]
 
     def test_la_terminologie_reste_disponible(self, client: TestClient, brancher: dict) -> None:
         """Elle a répondu. L'inscrire injoignable dans l'état serait un second mensonge."""

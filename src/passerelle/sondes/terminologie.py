@@ -1,17 +1,9 @@
 """Ce que les dossiers de démonstration contiennent, et ce que la passerelle en fait.
 
-Un chiffre : le **taux de correspondance** — part des codes SNOMED rendus par le serveur
-FHIR qui obtiennent une désignation française avérée. Un `display` revient dans tous les
-cas, y compris pour un concept jamais traduit ; seule l'existence d'une désignation de
-langue française compte, faute de quoi le taux serait de cent pour cent dont une part
-d'anglais déguisé.
-
-La sonde nomme aussi la version du référentiel : un libellé sans version n'est pas
-reproductible.
-
-Et elle rend, **patient par patient, les pathologies réellement appariées**. C'est ce relevé
-qui fait foi pour les descriptions de `api/patients.py` : écrites à la main, elles ont menti
-dès que le périmètre a changé, sans que rien ne le signale.
+Mesure, pour chaque référentiel, la part des codes distincts des dossiers proposés qui
+obtiennent une désignation française, et nomme la version du référentiel. Rend aussi, patient
+par patient, les pathologies réellement appariées : ce relevé fait foi pour les descriptions
+de `api/patients.py`.
 """
 
 from __future__ import annotations
@@ -19,46 +11,51 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
-from passerelle.api.patients import PATIENTS
+from passerelle.api.patients import PATIENTS, PatientDemonstration
+from passerelle.api.serveurs import PAR_IDENTIFIANT
 from passerelle.fhir.client import ClientFhir, FhirIndisponible
 from passerelle.fhir.contexte import contexte as assembler
 from passerelle.requete.gabarits import apparier
 from passerelle.requete.perimetre import SYSTEME_SNOMED, pathologie
 from passerelle.sondes import sortie
-from passerelle.terminologie.client import Terminologie, TerminologieIndisponible
+from passerelle.terminologie.client import (
+    ConceptInconnu,
+    Terminologie,
+    TerminologieIndisponible,
+)
+
+#: Résolutions menées de front, faute d'option `--workers`.
+WORKERS = 8
 
 
-def _dossiers() -> list[dict[str, object]]:
-    """Lit chaque dossier de démonstration et relève ce que la passerelle en tirerait.
-
-    L'appariement passe par `apparier`, et non par une comparaison de codes refaite ici :
-    seules les conditions **actives** entrent au périmètre déclaré, et recompter autrement
-    produirait un relevé qui ne décrit pas ce que le périmètre couvre.
-    """
-    client, dossiers = ClientFhir(), []
+def _dossier(patient: PatientDemonstration) -> dict[str, object] | None:
+    """Lit un dossier sur le premier serveur qui le déclare, ou `None` s'il ne répond pas."""
+    client = ClientFhir(PAR_IDENTIFIANT[patient.serveurs[0]].base)
     try:
-        for patient in PATIENTS:
-            try:
-                contexte = assembler(
-                    client.patient(patient.identifiant),
-                    client.conditions(patient.identifiant),
-                )
-            except FhirIndisponible as erreur:
-                print(f"{patient.identifiant} : {erreur}", file=sys.stderr)
-                continue
-            dossiers.append(
-                {
-                    "libelle": patient.libelle,
-                    "illustre": patient.illustre,
-                    "conditions": len(contexte.problemes),
-                    "pathologies": sorted(apparier(contexte)),
-                    "codes": [(p.code.systeme, p.code.code) for p in contexte.problemes],
-                }
-            )
+        contexte = assembler(
+            client.patient(patient.identifiant), client.conditions(patient.identifiant)
+        )
+    except FhirIndisponible as erreur:
+        print(f"{patient.identifiant} : {erreur}", file=sys.stderr)
+        return None
     finally:
         client.fermer()
-    return dossiers
+    return {
+        "libelle": patient.libelle,
+        "illustre": patient.illustre,
+        "conditions": len(contexte.problemes),
+        "pathologies": sorted(apparier(contexte)),
+        "codes": [(p.code.systeme, p.code.code) for p in contexte.problemes],
+    }
+
+
+def _dossiers(workers: int = WORKERS) -> list[dict[str, object]]:
+    """Lit tous les dossiers proposés par la démonstration, dans l'ordre déclaré."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return [dossier for dossier in pool.map(_dossier, PATIENTS) if dossier is not None]
 
 
 def _codes_distincts(dossiers: list[dict[str, object]]) -> list[tuple[str, str]]:
@@ -71,40 +68,55 @@ def _codes_distincts(dossiers: list[dict[str, object]]) -> list[tuple[str, str]]
     return vus
 
 
-def mesurer(codes: list[tuple[str, str]]) -> dict[str, object]:
-    """Résout chaque code et rend le relevé."""
-    terminologie = Terminologie()
-    resolus, non_resolus, injoignables, apparies = [], [], [], []
-    versions: set[str] = set()
+def _eprouver(terminologie: Terminologie, systeme: str, code: str) -> dict[str, str]:
+    """Rend l'issue d'un code : `resolu`, `sans_francais`, `inconnu` ou `injoignable`."""
+    ligne = {"systeme": systeme, "code": code, "libelle": "", "version": ""}
     try:
-        for systeme, code in codes:
-            try:
-                concept = terminologie.resoudre(systeme, code)
-            except TerminologieIndisponible:
-                injoignables.append(code)
-                continue
-            if concept.version:
-                versions.add(concept.version)
-            (resolus if concept.resolu else non_resolus).append(
-                {"code": code, "libelle": concept.libelle}
-            )
+        concept = terminologie.resoudre(systeme, code)
+    except ConceptInconnu:
+        return {**ligne, "issue": "inconnu"}
+    except TerminologieIndisponible:
+        return {**ligne, "issue": "injoignable"}
+    return {
+        **ligne,
+        "libelle": concept.libelle,
+        "version": concept.version,
+        "issue": "resolu" if concept.resolu else "sans_francais",
+    }
 
-            if pathologie(systeme, code) is not None:
-                apparies.append(code)
+
+def _bilan(lignes: list[dict[str, str]]) -> dict[str, object]:
+    """Compte les issues d'un référentiel. Un code inconnu compte dans le taux."""
+    issues = Counter(ligne["issue"] for ligne in lignes)
+    eprouves = len(lignes) - issues["injoignable"]
+    return {
+        "codes_distincts": len(lignes),
+        "eprouves": eprouves,
+        "resolus": issues["resolu"],
+        "sans_francais": issues["sans_francais"],
+        "inconnus": issues["inconnu"],
+        "injoignables": issues["injoignable"],
+        "taux": round(issues["resolu"] / eprouves, 3) if eprouves else None,
+    }
+
+
+def mesurer(codes: list[tuple[str, str]], workers: int = WORKERS) -> dict[str, object]:
+    """Résout chaque code et rend le relevé, référentiel par référentiel."""
+    terminologie = Terminologie()
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            lignes = list(pool.map(lambda paire: _eprouver(terminologie, *paire), codes))
     finally:
         terminologie.fermer()
 
-    eprouves = len(resolus) + len(non_resolus)
+    par_systeme: dict[str, list[dict[str, str]]] = {}
+    for ligne in lignes:
+        par_systeme.setdefault(ligne["systeme"], []).append(ligne)
     return {
-        "codes_distincts": len(codes),
-        "eprouves": eprouves,
-        "injoignables": injoignables,
-        "resolus": len(resolus),
-        "taux": round(len(resolus) / eprouves, 3) if eprouves else None,
-        "resolus_detail": resolus,
-        "non_resolus": non_resolus,
-        "apparies_au_perimetre": len(apparies),
-        "versions": sorted(versions),
+        "referentiels": {systeme: _bilan(groupe) for systeme, groupe in par_systeme.items()},
+        "codes": lignes,
+        "apparies_au_perimetre": sum(pathologie(*paire) is not None for paire in codes),
+        "versions": sorted({ligne["version"] for ligne in lignes if ligne["version"]}),
     }
 
 
@@ -120,7 +132,7 @@ def patients_en_markdown(dossiers: list[dict[str, object]]) -> str:
         pathologies = dossier["pathologies"]
         lignes.append(
             f"| {dossier['libelle']} | {dossier['conditions']} "
-            f"| {', '.join(pathologies) or '—'} | {len(pathologies)} |"  # type: ignore[arg-type]
+            f"| {', '.join(pathologies) or 'aucune'} | {len(pathologies)} |"  # type: ignore[arg-type]
         )
     lignes += [
         "",
@@ -133,31 +145,34 @@ def patients_en_markdown(dossiers: list[dict[str, object]]) -> str:
 
 
 def en_markdown(releve: dict[str, object]) -> str:
-    """Rend le relevé en tableau collable."""
-    taux = releve["taux"]
+    """Rend le relevé en tableaux collables."""
     lignes = [
-        "| mesure | valeur |",
-        "| --- | ---: |",
-        f"| codes distincts rencontrés | {releve['codes_distincts']} |",
-        f"| codes éprouvés | {releve['eprouves']} |",
-        f"| **libellé français obtenu** | **{releve['resolus']}** |",
-        f"| **taux de correspondance** | **{'—' if taux is None else f'{taux:.1%}'}** |",
-        f"| codes appariés au périmètre | {releve['apparies_au_perimetre']} |",
+        "| référentiel | codes distincts | en français | connus sans traduction "
+        "| inconnus | injoignables | taux |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    for systeme, bilan in releve["referentiels"].items():  # type: ignore[attr-defined]
+        taux = "s. o." if bilan["taux"] is None else f"{bilan['taux']:.1%}"
+        lignes.append(
+            f"| {systeme} | {bilan['codes_distincts']} | {bilan['resolus']} "
+            f"| {bilan['sans_francais']} | {bilan['inconnus']} | {bilan['injoignables']} "
+            f"| **{taux}** |"
+        )
+    lignes += ["", f"Codes appariés au périmètre : {releve['apparies_au_perimetre']}"]
     versions = releve["versions"]
     if versions:
-        lignes += ["", "Version du référentiel : " + ", ".join(versions)]
-    manquants = releve["non_resolus"]
-    if manquants:
-        lignes += ["", "**Sans désignation française :**", ""]
-        lignes += [f"- `{m['code']}` — {m['libelle'] or '(aucun libellé)'}" for m in manquants]
-
-    # Le libellé seul ne permet pas de revenir au concept : sans son code, on ne peut ni
-    # vérifier une traduction douteuse, ni la signaler à qui la publie.
-    detail = releve["resolus_detail"]
-    if detail:
-        lignes += ["", "**Codes et libellés retenus**", "", "| code | libellé |", "| --- | --- |"]
-        lignes += [f"| `{d['code']}` | {d['libelle']} |" for d in detail]
+        lignes += ["", "Version du référentiel : " + ", ".join(versions)]  # type: ignore[arg-type]
+    lignes += [
+        "",
+        "**Issue de chaque code**",
+        "",
+        "| référentiel | code | issue | libellé |",
+        "| --- | --- | --- | --- |",
+    ]
+    lignes += [
+        f"| {ligne['systeme']} | `{ligne['code']}` | {ligne['issue']} | {ligne['libelle']} |"
+        for ligne in releve["codes"]  # type: ignore[attr-defined]
+    ]
     return "\n".join(lignes)
 
 
@@ -206,6 +221,9 @@ def main() -> int:
     analyseur.add_argument(
         "--concept", default="", help="vider les désignations d'un seul code, sans autre mesure"
     )
+    analyseur.add_argument(
+        "--workers", type=int, default=WORKERS, help="lectures et résolutions menées de front"
+    )
     sortie.declarer(analyseur)
     arguments = analyseur.parse_args()
 
@@ -214,10 +232,11 @@ def main() -> int:
         sortie.publier(designations(SYSTEME_SNOMED, arguments.concept), arguments.sortie)
         return 0
 
-    dossiers = _dossiers()
+    dossiers = _dossiers(arguments.workers)
     codes = _codes_distincts(dossiers)
-    print(f"{len(dossiers)} dossiers, {len(codes)} codes distincts…", file=sys.stderr)
-    releve = mesurer(codes)
+    lus = f"{len(dossiers)} dossiers lus sur {len(PATIENTS)}"
+    print(f"{lus}, {len(codes)} codes distincts…", file=sys.stderr)
+    releve = mesurer(codes, arguments.workers)
     releve["patients"] = dossiers
     rendu = (
         json.dumps(releve, ensure_ascii=False, indent=2)
